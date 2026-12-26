@@ -139,6 +139,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 	case <-ctx.Done():
 	}
 	slog.Info("Shutting down...")
+	// Downloads first: they record how far they got. Waiting for open
+	// connections below can take the whole grace period of a container
+	// stop, after which the process is killed.
+	c.Interrupt()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

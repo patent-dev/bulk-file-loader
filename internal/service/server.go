@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"time"
+
+	"github.com/patent-dev/bulk-file-loader/internal/downloader"
 )
 
 // heartbeatKey is the setting a running server refreshes every
@@ -25,6 +27,9 @@ type ServerHeartbeat struct {
 	StartedAt time.Time `json:"startedAt"`
 	Owner     string    `json:"owner"`
 	Version   string    `json:"version"`
+	// SourceLimits are the stream time limits the server's download workers
+	// found, so that CLI commands can report them.
+	SourceLimits []downloader.SourceLimit `json:"sourceLimits,omitempty"`
 }
 
 // Owner identifies this process as a queue worker: host and process ID.
@@ -43,7 +48,8 @@ func (s *Service) RunServer() {
 	s.goBackground(func(ctx context.Context) {
 		started := time.Now()
 		beat := func() {
-			hb, _ := json.Marshal(ServerHeartbeat{At: time.Now(), StartedAt: started, Owner: owner, Version: s.Version})
+			hb, _ := json.Marshal(ServerHeartbeat{At: time.Now(), StartedAt: started, Owner: owner, Version: s.Version,
+				SourceLimits: s.Downloader.SourceLimits()})
 			if err := s.DB.SetSetting(heartbeatKey, string(hb)); err != nil {
 				slog.Error("Failed to write the server heartbeat", "error", err)
 			}

@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/patent-dev/bulk-file-loader/internal/core"
 	"github.com/spf13/cobra"
@@ -75,6 +76,9 @@ var fileLsCmd = &cobra.Command{
 			attempts := ""
 			if f.Attempts != nil && f.MaxAttempts != nil {
 				attempts = fmt.Sprintf("%d/%d", *f.Attempts, *f.MaxAttempts)
+				if n := deref(f.StreamCuts, 0); n > 0 {
+					attempts += ", " + plural(n, "cut")
+				}
 			}
 			rows = append(rows, []string{
 				f.Id,
@@ -148,7 +152,19 @@ var fileShowCmd = &cobra.Command{
 			rows = append(rows, []string{"Released", r})
 		}
 		if file.Attempts != nil && file.MaxAttempts != nil {
-			rows = append(rows, []string{"Attempts", fmt.Sprintf("%d of %d", *file.Attempts, *file.MaxAttempts)})
+			attempts := fmt.Sprintf("%d of %d", *file.Attempts, *file.MaxAttempts)
+			if n := deref(file.UncountedAttempts, 0); n > 0 {
+				attempts += fmt.Sprintf(" (and %d not counted)", n)
+			}
+			rows = append(rows, []string{"Attempts", attempts})
+		}
+		if n := deref(file.StreamCuts, 0); n > 0 {
+			cuts := fmt.Sprintf("%d", n)
+			if file.CutAfterBytes != nil {
+				cuts += fmt.Sprintf(" (last attempt cut after %s at %s)",
+					time.Duration(deref(file.CutAfterSeconds, 0))*time.Second, formatBytes(*file.CutAfterBytes))
+			}
+			rows = append(rows, []string{"Stream Cuts", cuts})
 		}
 		if n := fmtTime(file.NextAttemptAt); n != "" {
 			rows = append(rows, []string{"Next Attempt", n})
@@ -169,6 +185,18 @@ var fileShowCmd = &cobra.Command{
 				}
 				if s := fmtTime(h.CompletedAt); s != "" {
 					rows = append(rows, []string{prefix + " Completed", s})
+				}
+				if h.Progress != nil {
+					rows = append(rows, []string{prefix + " Bytes", formatBytes(*h.Progress)})
+				}
+				if h.ResumedFromBytes != nil {
+					rows = append(rows, []string{prefix + " Continued From", formatBytes(*h.ResumedFromBytes)})
+				}
+				if h.StreamResumes != nil {
+					rows = append(rows, []string{prefix + " Stream Resumes", fmt.Sprintf("%d (stream cut by the source and continued)", *h.StreamResumes)})
+				}
+				if h.ErrorMessage != nil {
+					rows = append(rows, []string{prefix + " Error", *h.ErrorMessage})
 				}
 			}
 		}

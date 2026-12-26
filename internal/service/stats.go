@@ -46,7 +46,28 @@ func (s *Service) GetStats() (generated.StatsResponse, error) {
 		PendingFiles:    &pf,
 		ActiveDownloads: &ad,
 		EnabledSources:  &es,
+		SourceLimits:    s.sourceLimits(),
 	}, nil
+}
+
+// sourceLimits reports the stream time limits found by this process's
+// download workers or, when it found none (a CLI command), by the running
+// server.
+func (s *Service) sourceLimits() *[]generated.SourceLimit {
+	limits := s.Downloader.SourceLimits()
+	if len(limits) == 0 {
+		if srv := s.Server(); srv != nil {
+			limits = srv.SourceLimits
+		}
+	}
+	if len(limits) == 0 {
+		return nil
+	}
+	out := make([]generated.SourceLimit, len(limits))
+	for i, l := range limits {
+		out[i] = generated.SourceLimit{SourceId: l.SourceID, StreamLimitSeconds: l.StreamLimitSeconds, MaxConcurrent: l.MaxConcurrent}
+	}
+	return &out
 }
 
 // HealthCheck reports whether the database answers, whether the scheduler
@@ -83,7 +104,8 @@ func (s *Service) HealthCheck(ctx context.Context) generated.HealthResponse {
 	}
 	if status != generated.Unhealthy {
 		if q, err := s.Downloader.QueueCounts(); err == nil {
-			health.Queue = &generated.QueueCounts{Queued: q.Queued, Running: q.Running, Retrying: q.Retrying, Failed: q.Failed}
+			health.Queue = &generated.QueueCounts{Queued: q.Queued, Running: q.Running, Retrying: q.Retrying, Failed: q.Failed,
+				RetryingAfterCut: &q.RetryingAfterCut}
 		}
 	}
 	return health

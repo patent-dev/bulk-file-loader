@@ -18,6 +18,10 @@ interface File {
   attempts?: number
   maxAttempts?: number
   nextAttemptAt?: string
+  streamCuts?: number
+  uncountedAttempts?: number
+  cutAfterBytes?: number
+  cutAfterSeconds?: number
 }
 
 const props = defineProps<{
@@ -382,7 +386,13 @@ onUnmounted(() => {
                 v-if="file.status === 'retrying'"
                 class="text-xs text-amber-700 mt-1"
               >
-                attempt {{ file.attempts }} of {{ file.maxAttempts }}, next {{ formatTime(file.nextAttemptAt) }}
+                attempt {{ file.attempts }} of {{ file.maxAttempts }}<template v-if="file.uncountedAttempts"> (and {{ file.uncountedAttempts }} not counted)</template>, next {{ formatTime(file.nextAttemptAt) }}
+              </div>
+              <div
+                v-if="(file.status === 'retrying' || file.status === 'failed') && file.cutAfterBytes"
+                class="text-xs text-amber-700 mt-1"
+              >
+                stream cut after {{ Math.round((file.cutAfterSeconds ?? 0) / 60) }} min at {{ formatBytes(file.cutAfterBytes) }} ({{ file.streamCuts }} so far)
               </div>
               <div
                 v-if="(file.status === 'failed' || file.status === 'retrying') && file.errorMessage"

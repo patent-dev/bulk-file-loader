@@ -14,6 +14,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("BULK_LOADER_PORT", "")
 	t.Setenv("BULK_LOADER_MAX_CONCURRENT", "")
 	t.Setenv("BULK_LOADER_DOWNLOAD_TIMEOUT", "")
+	t.Setenv("BULK_LOADER_STALL_TIMEOUT", "")
 	t.Setenv("BULK_LOADER_DEV_MODE", "")
 
 	// Use temp directory
@@ -37,6 +38,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DownloadTimeout != 3600 {
 		t.Errorf("DownloadTimeout = %d, want 3600", cfg.DownloadTimeout)
 	}
+	if cfg.StallTimeout != 120 {
+		t.Errorf("StallTimeout = %d, want 120", cfg.StallTimeout)
+	}
 	if cfg.DevMode {
 		t.Error("DevMode should be false by default")
 	}
@@ -58,6 +62,7 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("BULK_LOADER_PORT", "9000")
 	t.Setenv("BULK_LOADER_MAX_CONCURRENT", "5")
 	t.Setenv("BULK_LOADER_DOWNLOAD_TIMEOUT", "7200")
+	t.Setenv("BULK_LOADER_STALL_TIMEOUT", "45")
 	t.Setenv("BULK_LOADER_DEV_MODE", "true")
 	t.Setenv("BULK_LOADER_VITE_PROXY", "http://localhost:5173")
 	t.Setenv("BULK_LOADER_INSECURE_COOKIE", "true")
@@ -84,6 +89,9 @@ func TestLoadFromEnv(t *testing.T) {
 	}
 	if cfg.DownloadTimeout != 7200 {
 		t.Errorf("DownloadTimeout = %d, want 7200", cfg.DownloadTimeout)
+	}
+	if cfg.StallTimeout != 45 {
+		t.Errorf("StallTimeout = %d, want 45", cfg.StallTimeout)
 	}
 	if !cfg.DevMode {
 		t.Error("DevMode should be true")

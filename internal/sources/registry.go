@@ -50,6 +50,10 @@ func (r *Registry) RegisterBuiltinAdapters(adapters ...Adapter) {
 	}
 }
 
+func (r *Registry) adapterConfig() AdapterConfig {
+	return AdapterConfig{DownloadTimeoutSeconds: r.cfg.DownloadTimeout, StallTimeoutSeconds: r.cfg.StallTimeout}
+}
+
 // Register adds an adapter to the registry
 func (r *Registry) Register(adapter Adapter) {
 	r.mu.Lock()
@@ -57,9 +61,7 @@ func (r *Registry) Register(adapter Adapter) {
 	r.adapters[adapter.ID()] = adapter
 
 	if configurable, ok := adapter.(ConfigurableAdapter); ok {
-		configurable.Configure(AdapterConfig{
-			DownloadTimeoutSeconds: r.cfg.DownloadTimeout,
-		})
+		configurable.Configure(r.adapterConfig())
 	}
 }
 
@@ -211,7 +213,7 @@ func (r *Registry) TestCredentials(ctx context.Context, id string, credentials m
 	}
 	probe := inst.NewInstance()
 	if configurable, ok := probe.(ConfigurableAdapter); ok {
-		configurable.Configure(AdapterConfig{DownloadTimeoutSeconds: r.cfg.DownloadTimeout})
+		configurable.Configure(r.adapterConfig())
 	}
 	probe.SetCredentials(credentials)
 	return probe.ValidateCredentials(ctx)

@@ -109,6 +109,16 @@ func New(opts Options) (*Core, error) {
 	return c, nil
 }
 
+// Interrupt tells background work to stop, without waiting for it: running
+// downloads record how far they got and give their jobs back to the queue.
+// Close does the same and waits; a server calls Interrupt first so that
+// downloads are not left running while it waits for its connections to end.
+func (c *Core) Interrupt() {
+	if c.cancel != nil {
+		c.cancel(downloader.ErrShutdown)
+	}
+}
+
 // Close stops background work before the database closes: it cancels the
 // service context, waits for running scheduled jobs and background syncs,
 // then closes the database.

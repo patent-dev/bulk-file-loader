@@ -72,6 +72,11 @@ type DownloadEntry struct {
 	LocalPath     string
 	LocalChecksum string
 	ErrorMessage  string
+	// ResumedFrom is the size of the partial file the attempt continued;
+	// StreamResumes is how often its stream broke and was continued within
+	// the attempt, known for completed attempts.
+	ResumedFrom   int64 `gorm:"default:0"`
+	StreamResumes int   `gorm:"default:0"`
 	StartedAt     *time.Time
 	CompletedAt   *time.Time
 	CreatedAt     time.Time
@@ -100,9 +105,19 @@ type DownloadJob struct {
 	ClaimedBy       string
 	LeaseUntil      *time.Time
 	CancelRequested bool `gorm:"default:false"`
-	Version         int
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// Stream cuts: attempts that received data and then lost the stream.
+	// StreamCuts counts them for the current request; CutBytes and
+	// CutSeconds describe the last attempt and are zero while an attempt
+	// runs and when the last one did not end in a cut.
+	StreamCuts int   `gorm:"default:0"`
+	CutBytes   int64 `gorm:"default:0"`
+	CutSeconds int64 `gorm:"default:0"`
+	// UncountedAttempts is the number of attempts of the current request
+	// that were not added to Attempts.
+	UncountedAttempts int `gorm:"default:0"`
+	Version           int
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 const (

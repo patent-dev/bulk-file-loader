@@ -22,7 +22,18 @@ var (
 	retryMaxDelay  = time.Hour
 	leaseDuration  = 2 * time.Minute
 	pollInterval   = 2 * time.Second
+	// A file that is being downloaded elsewhere is looked at again after
+	// pollInterval, then after twice that and so on up to busyMaxDelay;
+	// after busyGiveUpAfter the attempts count as failed.
+	busyMaxDelay    = time.Minute
+	busyGiveUpAfter = 10 * time.Minute
 )
+
+// busyWait is how long, and how often, a file's attempts were put off.
+type busyWait struct {
+	since time.Time
+	tries int
+}
 
 // ErrShutdown is the cancel cause of a process shutting down: downloads it
 // interrupts go back to the queue and are not reported as cancelled.
@@ -62,11 +73,21 @@ func (d *Downloader) Enqueue(fileIDs []string, requestedBy string) (int, error) 
 				"state": database.JobQueued, "attempts": 0, "max_attempts": d.cfg.MaxAttempts,
 				"next_attempt_at": t, "last_error": "", "requested_by": requestedBy,
 				"cancel_requested": false, "version": gorm.Expr("version + 1"),
+				"stream_cuts": 0, "cut_bytes": 0, "cut_seconds": 0, "uncounted_attempts": 0,
 			})
 		if res.Error != nil {
 			return added, fmt.Errorf("restart download jobs: %w", res.Error)
 		}
 		added += int(res.RowsAffected)
+
+		// A new request supersedes a cancel that no running download took
+		// up: the job would be removed when it is claimed next.
+		res = d.db.Model(&database.DownloadJob{}).
+			Where("file_id IN ? AND cancel_requested = ? AND (state <> ? OR lease_until < ?)", chunk, true, database.JobRunning, t).
+			Updates(map[string]any{"cancel_requested": false, "version": gorm.Expr("version + 1")})
+		if res.Error != nil {
+			return added, fmt.Errorf("restart download jobs: %w", res.Error)
+		}
 
 		jobs := make([]database.DownloadJob, len(chunk))
 		for i, id := range chunk {
@@ -98,11 +119,22 @@ func (d *Downloader) RemoveJobs(fileIDs []string) (int64, error) {
 			return removed, res.Error
 		}
 		removed += res.RowsAffected
+		d.removePartials(chunk)
 	}
 	if removed > 0 {
 		d.progress.IncrementStatusVersion()
 	}
 	return removed, nil
+}
+
+// removePartials deletes the partial files of those files that have no job
+// any more: nothing will continue them.
+func (d *Downloader) removePartials(fileIDs []string) {
+	var files []database.File
+	d.db.Where("id IN ? AND id NOT IN (?)", fileIDs, d.db.Model(&database.DownloadJob{}).Select("file_id")).Find(&files)
+	for i := range files {
+		removePartial(d.getDownloadPath(&files[i]) + partialSuffix)
+	}
 }
 
 // RequestCancel asks the process running a file's download to stop it; the
@@ -115,7 +147,9 @@ func (d *Downloader) RequestCancel(fileID string) (bool, error) {
 		return false, nil
 	}
 	if job.LeaseUntil == nil || job.LeaseUntil.Before(now()) {
-		return true, d.db.Where("file_id = ? AND version = ?", fileID, job.Version).Delete(&database.DownloadJob{}).Error
+		err := d.db.Where("file_id = ? AND version = ?", fileID, job.Version).Delete(&database.DownloadJob{}).Error
+		d.removePartials([]string{fileID})
+		return true, err
 	}
 	return true, d.db.Model(&database.DownloadJob{}).Where("file_id = ?", fileID).Update("cancel_requested", true).Error
 }
@@ -138,12 +172,24 @@ func (d *Downloader) RunWorkers(ctx context.Context, owner string, only []string
 
 func (d *Downloader) work(ctx context.Context, owner string, only []string) {
 	for ctx.Err() == nil {
-		job, err := d.claim(owner, only)
+		// One step, so two workers cannot both take a source's last slot.
+		d.claimMu.Lock()
+		job, err := d.claim(owner, only, d.limits.full())
+		var source string
+		var st *stream
+		if job != nil {
+			d.claimed.Store(job.FileID, struct{}{})
+			d.db.Model(&database.File{}).Where("id = ?", job.FileID).Pluck("source_id", &source)
+			st = d.limits.start(source)
+		}
+		d.claimMu.Unlock()
 		if err != nil {
 			slog.Error("Failed to claim a download job", "error", err)
 		}
 		if job != nil {
-			d.runJob(ctx, job, owner)
+			d.runJob(ctx, job, owner, source, st)
+			d.limits.done(source, st)
+			d.claimed.Delete(job.FileID)
 			continue
 		}
 		if only != nil {
@@ -157,8 +203,9 @@ func (d *Downloader) work(ctx context.Context, owner string, only []string) {
 
 // claim takes the next due job: queued, retrying and due, or running with
 // an expired lease (its process died). The version check makes the claim
-// safe across processes.
-func (d *Downloader) claim(owner string, only []string) (*database.DownloadJob, error) {
+// safe across processes. Files of the sources in full are left waiting:
+// those sources run as many downloads as they are allowed.
+func (d *Downloader) claim(owner string, only []string, full []string) (*database.DownloadJob, error) {
 	groups := [][]string{nil}
 	if only != nil {
 		groups = chunks(only)
@@ -170,21 +217,33 @@ func (d *Downloader) claim(owner string, only []string) (*database.DownloadJob, 
 		if group != nil {
 			q = q.Where("file_id IN ?", group)
 		}
+		if len(full) > 0 {
+			q = q.Where("file_id NOT IN (?)", d.db.Model(&database.File{}).Select("id").Where("source_id IN ?", full))
+		}
 		var candidates []database.DownloadJob
 		if err := q.Order("next_attempt_at").Order("created_at").Limit(20).Find(&candidates).Error; err != nil {
 			return nil, err
 		}
 		lease := t.Add(leaseDuration)
 		for _, c := range candidates {
+			if _, own := d.claimed.Load(c.FileID); own {
+				// A worker of this process runs the job and its lease ran
+				// out (the process was suspended, or the database did not
+				// answer): its next renewal takes the lease up again.
+				continue
+			}
 			if c.CancelRequested {
 				// Cancelled while its process was dying.
 				d.db.Where("file_id = ? AND version = ?", c.FileID, c.Version).Delete(&database.DownloadJob{})
+				d.removePartials([]string{c.FileID})
 				continue
 			}
 			res := d.db.Model(&database.DownloadJob{}).Where("file_id = ? AND version = ?", c.FileID, c.Version).
 				Updates(map[string]any{
 					"state": database.JobRunning, "claimed_by": owner, "lease_until": lease,
 					"attempts": c.Attempts + 1, "version": c.Version + 1,
+					// They describe the last attempt only while none runs.
+					"cut_bytes": 0, "cut_seconds": 0,
 				})
 			if res.Error != nil {
 				return nil, res.Error
@@ -232,17 +291,58 @@ type AttemptResult struct {
 	Err           error
 	Duration      time.Duration
 	NextAttemptAt time.Time
+	// Uncounted tells that a failed attempt was not added to the file's
+	// attempts; KeptBytes is the size of the partial file the next attempt
+	// continues, 0 when it starts from zero.
+	Uncounted bool
+	KeptBytes int64
+	// Cut is set when the attempt received data and then lost the stream.
+	Cut *StreamCut
 }
 
-func (d *Downloader) runJob(ctx context.Context, job *database.DownloadJob, owner string) {
+// StreamCut describes an attempt that received data and then lost the
+// stream, other than by the loader's own download timeout.
+type StreamCut struct {
+	// Bytes is how much of the file was stored when the stream broke.
+	Bytes int64
+	// After is how long the stream ran.
+	After time.Duration
+	// Limit is the source's stream time limit when the cut came at it, 0
+	// otherwise.
+	Limit time.Duration
+}
+
+func (d *Downloader) runJob(ctx context.Context, job *database.DownloadJob, owner, source string, st *stream) {
 	jobCtx, cancelJob := context.WithCancelCause(ctx)
 	stopLease := d.renewLease(jobCtx, job.FileID, owner, cancelJob)
 	start := time.Now()
-	err := d.Download(jobCtx, job.FileID)
+	owns := func() bool {
+		var n int64
+		err := d.db.Model(&database.DownloadJob{}).
+			Where("file_id = ? AND claimed_by = ? AND state = ?", job.FileID, owner, database.JobRunning).Count(&n).Error
+		return err == nil && n == 1
+	}
+	att, err := d.download(jobCtx, job.FileID, owns, func() { d.limits.transfers(source, st) })
 	stopLease()
 	cause := context.Cause(jobCtx)
 	cancelJob(nil)
-	result := AttemptResult{FileID: job.FileID, Attempt: job.Attempts, MaxAttempts: job.MaxAttempts, Err: err, Duration: time.Since(start)}
+	// The file is being downloaded elsewhere: outside the queue, or by a
+	// worker that lost this job and has not let go of the partial file yet.
+	// That is no attempt, for a while.
+	var wait *busyWait
+	if errors.Is(err, ErrDownloadInProgress) {
+		v, _ := d.waits.LoadOrStore(job.FileID, &busyWait{since: time.Now()})
+		wait = v.(*busyWait)
+		wait.tries++
+		if waited := time.Since(wait.since); waited >= busyGiveUpAfter {
+			err = fmt.Errorf("gave up waiting after %s: %w", waited.Round(time.Second), err)
+			wait = nil
+		}
+	} else {
+		d.waits.Delete(job.FileID)
+	}
+	result := AttemptResult{FileID: job.FileID, Attempt: job.Attempts, MaxAttempts: job.MaxAttempts, Err: err,
+		Duration: time.Since(start), KeptBytes: att.partial}
 
 	mine := func() *gorm.DB {
 		return d.db.Model(&database.DownloadJob{}).Where("file_id = ? AND claimed_by = ?", job.FileID, owner)
@@ -254,6 +354,11 @@ func (d *Downloader) runJob(ctx context.Context, job *database.DownloadJob, owne
 	case err == nil:
 		removeMine()
 		result.Outcome = OutcomeDone
+	case att.cancelled, errors.Is(cause, errCancelRequested):
+		// Cancelled by the user, here or in another process, whatever else
+		// ends the worker at the same time.
+		removeMine()
+		result.Outcome = OutcomeCancelled
 	case ctx.Err() != nil:
 		// The worker is shutting down: give the job back, the attempt does
 		// not count.
@@ -262,30 +367,89 @@ func (d *Downloader) runJob(ctx context.Context, job *database.DownloadJob, owne
 	case errors.Is(cause, errLeaseLost):
 		// Another worker owns the job now; leave it to that worker.
 		result.Outcome = OutcomeRequeued
-	case errors.Is(cause, errCancelRequested), errors.Is(err, context.Canceled):
-		// Cancelled by the user, here or in another process.
+	case errors.Is(err, context.Canceled):
 		removeMine()
 		result.Outcome = OutcomeCancelled
-	case errors.Is(err, ErrDownloadInProgress):
-		// Downloaded outside the queue right now; look again shortly.
+	case wait != nil:
+		// Look again shortly, then less and less often. The reason shows
+		// as the job's error while it waits.
+		next := now().Add(min(pollInterval<<min(wait.tries-1, 16), busyMaxDelay))
+		if wait.tries == 1 {
+			slog.Warn("Download put off: the file is being downloaded elsewhere", "fileID", job.FileID,
+				"giveUpAfter", busyGiveUpAfter.String(), "error", err)
+		}
 		mine().Updates(map[string]any{"state": database.JobRetrying, "attempts": job.Attempts - 1,
-			"next_attempt_at": now().Add(pollInterval), "lease_until": nil})
-		result.Outcome = OutcomeRequeued
-	case permanent(err) || job.Attempts >= job.MaxAttempts:
+			"next_attempt_at": next, "lease_until": nil,
+			"last_error": fmt.Sprintf("waiting since %s: %v", wait.since.UTC().Format(time.RFC3339), err)})
+		result.Outcome, result.NextAttemptAt = OutcomeRequeued, next
+	case permanent(err):
 		mine().Updates(map[string]any{"state": database.JobFailed, "last_error": err.Error(), "lease_until": nil})
 		slog.Warn("Download given up", "fileID", job.FileID, "attempts", job.Attempts, "error", err)
 		result.Outcome = OutcomeFailed
 	default:
-		next := now().Add(backoff(job.Attempts))
-		mine().Updates(map[string]any{"state": database.JobRetrying, "last_error": err.Error(),
-			"next_attempt_at": next, "lease_until": nil})
-		slog.Info("Download will be retried", "fileID", job.FileID, "attempt", job.Attempts,
-			"maxAttempts", job.MaxAttempts, "nextAttemptAt", next, "error", err)
+		updates := map[string]any{"last_error": err.Error(), "lease_until": nil}
+		// The attempt does not count when it left the partial file a good
+		// deal larger, or when the next one runs with fewer downloads of
+		// the source next to it.
+		better := att.progressed()
+		if att.broke && att.received > 0 && !att.timedOut {
+			// The stream delivered data and then broke.
+			after := att.ended.Sub(att.started)
+			result.Cut = &StreamCut{Bytes: att.size, After: after}
+			updates["stream_cuts"], updates["cut_bytes"], updates["cut_seconds"] = job.StreamCuts+1, att.size, int64(after.Seconds())
+			if !att.resumable {
+				// Only a source that loses the bytes of a cut stream needs
+				// its streams to fit a time limit.
+				v := d.limits.cut(source, st, att.started, att.ended)
+				result.Cut.Limit = v.Limit
+				better = better || v.Better
+				logCutNotice(v, source, job.FileID, att)
+			}
+		}
+		attempts := job.Attempts
+		if better && job.UncountedAttempts < maxUncountedAttempts {
+			attempts--
+			updates["uncounted_attempts"] = job.UncountedAttempts + 1
+			result.Uncounted = true
+		}
+		updates["attempts"] = attempts
+		if attempts >= job.MaxAttempts {
+			updates["state"] = database.JobFailed
+			mine().Updates(updates)
+			slog.Warn("Download given up", "fileID", job.FileID, "attempts", attempts, "error", err)
+			result.Outcome = OutcomeFailed
+			break
+		}
+		next := now().Add(backoff(max(attempts, 1)))
+		updates["state"], updates["next_attempt_at"] = database.JobRetrying, next
+		mine().Updates(updates)
+		attrs := []any{"fileID", job.FileID, "attempt", job.Attempts, "maxAttempts", job.MaxAttempts, "nextAttemptAt", next,
+			"attemptCounted", !result.Uncounted, "keptBytes", att.partial, "error", err}
+		if c := result.Cut; c != nil {
+			attrs = append(attrs, "cutAfter", c.After.Round(time.Second).String(), "cutAtBytes", c.Bytes)
+		}
+		slog.Info("Download will be retried", attrs...)
 		result.Outcome, result.NextAttemptAt = OutcomeRetrying, next
 	}
 	d.progress.IncrementStatusVersion()
 	if d.OnAttempt != nil {
 		d.OnAttempt(result)
+	}
+}
+
+// logCutNotice writes the one log line for a change in how a source's
+// stream time limit is handled; the retries themselves are logged as any
+// other retry.
+func logCutNotice(v cutVerdict, source, fileID string, att attempt) {
+	attrs := []any{"source", source, "streamLimit", v.Limit.Round(time.Second).String(),
+		"fileID", fileID, "cutAtBytes", att.size, "fileBytes", att.total}
+	switch v.Notice {
+	case cutNoticeReduced:
+		slog.Warn("Download streams of this source are cut after a fixed time before files finish; running fewer downloads at a time so each gets more of the bandwidth",
+			append(attrs, "maxConcurrentBefore", v.Before, "maxConcurrentNow", v.Now)...)
+	case cutNoticeAlone:
+		slog.Warn("Download streams of this source are cut after a fixed time and a file does not finish even as the only download; its attempts count and it is given up after the last one",
+			attrs...)
 	}
 }
 
@@ -372,9 +536,11 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	}
 }
 
-// QueueCounts is the number of jobs per state.
+// QueueCounts is the number of jobs per state. RetryingAfterCut is the part
+// of Retrying whose last attempt received data and then lost the stream.
 type QueueCounts struct {
 	Queued, Running, Retrying, Failed int
+	RetryingAfterCut                  int
 }
 
 // QueueCounts counts the jobs per state.
@@ -386,7 +552,12 @@ func (d *Downloader) QueueCounts() (QueueCounts, error) {
 	if err := d.db.Model(&database.DownloadJob{}).Select("state, COUNT(*) AS n").Group("state").Scan(&rows).Error; err != nil {
 		return QueueCounts{}, err
 	}
-	var c QueueCounts
+	var cut int64
+	if err := d.db.Model(&database.DownloadJob{}).
+		Where("state = ? AND cut_bytes > 0", database.JobRetrying).Count(&cut).Error; err != nil {
+		return QueueCounts{}, err
+	}
+	c := QueueCounts{RetryingAfterCut: int(cut)}
 	for _, r := range rows {
 		switch r.State {
 		case database.JobQueued:

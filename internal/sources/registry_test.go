@@ -91,15 +91,17 @@ func TestUpdateSourcePreservesCredentials(t *testing.T) {
 type configurableMockAdapter struct {
 	mockAdapter
 	configuredTimeout int
+	configuredStall   int
 }
 
 func (m *configurableMockAdapter) Configure(cfg AdapterConfig) {
 	m.configuredTimeout = cfg.DownloadTimeoutSeconds
+	m.configuredStall = cfg.StallTimeoutSeconds
 }
 
 func TestConfigurableAdapterReceivesConfig(t *testing.T) {
 	db := setupTestDB(t)
-	registry := NewRegistry(db, &config.Config{DownloadTimeout: 7200})
+	registry := NewRegistry(db, &config.Config{DownloadTimeout: 7200, StallTimeout: 120})
 
 	adapter := &configurableMockAdapter{
 		mockAdapter: mockAdapter{id: "configurable", name: "Configurable"},
@@ -108,6 +110,9 @@ func TestConfigurableAdapterReceivesConfig(t *testing.T) {
 
 	if adapter.configuredTimeout != 7200 {
 		t.Errorf("Configure() got timeout %d, want 7200", adapter.configuredTimeout)
+	}
+	if adapter.configuredStall != 120 {
+		t.Errorf("Configure() got stall timeout %d, want 120", adapter.configuredStall)
 	}
 }
 

@@ -36,7 +36,8 @@ That's it. Files are downloaded to `./data/downloads/` by default.
 --data-dir string      Data directory (env: BULK_LOADER_DATA_DIR, default: ./data)
 --db-driver string     Database driver (env: BULK_LOADER_DB_DRIVER, default: sqlite)
 --db-dsn string        Database connection string (env: BULK_LOADER_DB_DSN)
---timeout int          Download timeout in seconds (env: BULK_LOADER_DOWNLOAD_TIMEOUT, default: 3600)
+--timeout int          Longest transfer of one download attempt in seconds (env: BULK_LOADER_DOWNLOAD_TIMEOUT, default: 3600)
+--stall-timeout int    Seconds a download may receive nothing before its stream is taken for dead (env: BULK_LOADER_STALL_TIMEOUT, default: 120)
 --max-concurrent int   Max concurrent downloads (env: BULK_LOADER_MAX_CONCURRENT, default: 3)
 --format string        Output format: table, json, csv (default: table)
 -q, --quiet            Only output IDs, one per line (for piping)
@@ -71,7 +72,7 @@ Start the HTTP server with web UI, scheduler, and webhook delivery. Runs until i
 bulk-file-loader status
 ```
 
-Show the system state: whether a server is running (its process, version and uptime), the database, files downloaded and pending, the download queue (queued, running, retrying, failed) and the transfers in progress in any process. `status -q` prints only the health and exits 1 when unhealthy.
+Show the system state: whether a server is running (its process, version and uptime), the database, files downloaded and pending, the download queue (queued, running, retrying, failed) and the transfers in progress in any process. Retrying files whose last attempt received data and then lost the stream are counted separately (`16 retrying (16 after a stream cut)`), and a `Stream Limit` row appears for every source that cannot continue downloads and was found to cut them after a fixed time, with the number of downloads now run at a time (see [download-queue.md](download-queue.md)). `status -q` prints only the health and exits 1 when unhealthy.
 
 ### Sources
 
@@ -129,7 +130,7 @@ bulk-file-loader file reset <id> [<id>...]
 bulk-file-loader file delete <id> [<id>...]
 ```
 
-Status values: `available`, `queued`, `downloading`, `retrying`, `downloaded`, `failed`, `cancelled`, `skipped`, `deleted`. `queued` and `retrying` files wait in the download queue; `failed` means given up after the last attempt (`BULK_LOADER_MAX_ATTEMPTS`, default 5), and `file ls` shows the attempts and the last error. `cancel` removes a queued or retrying file from the queue and stops a running download, also one running in another process (the server stops it within 30 seconds); `skip` does the same and marks the file skipped. `reset` refuses a file that is downloading.
+Status values: `available`, `queued`, `downloading`, `retrying`, `downloaded`, `failed`, `cancelled`, `skipped`, `deleted`. `queued` and `retrying` files wait in the download queue; `failed` means given up after the last attempt (`BULK_LOADER_MAX_ATTEMPTS`, default 5), and `file ls` shows the attempts, the stream cuts (`2/5, 3 cuts`) and the last error. `file show` adds the attempts that did not count, after how long and at how many bytes the last attempt was cut, and per attempt of the history its bytes, the size of the partial file it continued and how often its stream was cut by the source and continued (`Stream Resumes`). `cancel` removes a queued or retrying file from the queue and stops a running download, also one running in another process (the server stops it within 30 seconds); `skip` does the same and marks the file skipped. `reset` refuses a file that is downloading.
 
 Filters select files by attribute instead of ID (IDs and filters cannot be combined):
 
@@ -165,7 +166,7 @@ bulk-file-loader download all [--product ID] [--source ID]
 All download commands (`download all`, `file download`, `pull`) go through the download queue (see [download-queue.md](download-queue.md)):
 
 - with a running server (`serve`), they queue the files and return; the server downloads them, `status` shows the progress, and `--wait` follows until they are done (if the server stops meanwhile, the command takes over and downloads the rest itself);
-- without a server, they download the files themselves, `--max-concurrent` at a time, retrying transient failures (1, 2, 4 ... minutes apart) up to `BULK_LOADER_MAX_ATTEMPTS` attempts.
+- without a server, they download the files themselves, `--max-concurrent` at a time, retrying transient failures (1, 2, 4 ... minutes apart) up to `BULK_LOADER_MAX_ATTEMPTS` attempts. Where the source supports it (EPO BDDS), a failed attempt keeps its partial file and the next one continues it; a source that cannot and that cuts downloads after a fixed time gets fewer of its files downloaded at a time.
 
 The exit code reflects the end state: 0 when every file was downloaded, 3 when some were given up, 1 when all were. Interrupting a command (Ctrl-C) leaves its unfinished files queued for a server or the next download command.
 

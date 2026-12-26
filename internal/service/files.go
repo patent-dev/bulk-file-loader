@@ -139,20 +139,24 @@ func (s *Service) GetFile(id string) (generated.FileWithHistory, error) {
 
 	f := convertFile(file, s.DB)
 	result := generated.FileWithHistory{
-		Id:               f.Id,
-		FileName:         f.FileName,
-		FileSize:         f.FileSize,
-		Status:           generated.FileWithHistoryStatus(f.Status),
-		ErrorMessage:     f.ErrorMessage,
-		DeliveryId:       f.DeliveryId,
-		ProductId:        f.ProductId,
-		SourceId:         f.SourceId,
-		ExpectedChecksum: f.ExpectedChecksum,
-		ReleasedAt:       f.ReleasedAt,
-		Skipped:          f.Skipped,
-		Attempts:         f.Attempts,
-		MaxAttempts:      f.MaxAttempts,
-		NextAttemptAt:    f.NextAttemptAt,
+		Id:                f.Id,
+		FileName:          f.FileName,
+		FileSize:          f.FileSize,
+		Status:            generated.FileWithHistoryStatus(f.Status),
+		ErrorMessage:      f.ErrorMessage,
+		DeliveryId:        f.DeliveryId,
+		ProductId:         f.ProductId,
+		SourceId:          f.SourceId,
+		ExpectedChecksum:  f.ExpectedChecksum,
+		ReleasedAt:        f.ReleasedAt,
+		Skipped:           f.Skipped,
+		Attempts:          f.Attempts,
+		MaxAttempts:       f.MaxAttempts,
+		NextAttemptAt:     f.NextAttemptAt,
+		StreamCuts:        f.StreamCuts,
+		UncountedAttempts: f.UncountedAttempts,
+		CutAfterBytes:     f.CutAfterBytes,
+		CutAfterSeconds:   f.CutAfterSeconds,
 	}
 
 	history := make([]generated.DownloadEntry, 0, len(file.DownloadEntries))
@@ -302,6 +306,16 @@ func convertFileWithStatus(f database.File, fs fileStatus) generated.File {
 		result.MaxAttempts = &fs.job.MaxAttempts
 		if fs.job.State == database.JobRetrying {
 			result.NextAttemptAt = &fs.job.NextAttemptAt
+		}
+		if fs.job.StreamCuts > 0 {
+			result.StreamCuts = &fs.job.StreamCuts
+		}
+		if fs.job.UncountedAttempts > 0 {
+			result.UncountedAttempts = &fs.job.UncountedAttempts
+		}
+		// Only while the last attempt is the latest thing that happened.
+		if fs.job.CutBytes > 0 && (fs.job.State == database.JobRetrying || fs.job.State == database.JobFailed) {
+			result.CutAfterBytes, result.CutAfterSeconds = &fs.job.CutBytes, &fs.job.CutSeconds
 		}
 	}
 	if f.DeliveryID != "" {
@@ -471,6 +485,12 @@ func convertDownloadEntry(e database.DownloadEntry) generated.DownloadEntry {
 	}
 	if e.ErrorMessage != "" {
 		result.ErrorMessage = &e.ErrorMessage
+	}
+	if e.ResumedFrom > 0 {
+		result.ResumedFromBytes = &e.ResumedFrom
+	}
+	if e.StreamResumes > 0 {
+		result.StreamResumes = &e.StreamResumes
 	}
 	if e.StartedAt != nil {
 		result.StartedAt = e.StartedAt

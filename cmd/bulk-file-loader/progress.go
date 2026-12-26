@@ -91,13 +91,29 @@ func printAttempt(c *core.Core, name string, r downloader.AttemptResult) {
 	case downloader.OutcomeDone:
 		_, _ = fmt.Fprintf(os.Stderr, "Done: %s (%s)\n", name, transferSummary(size, r.Duration))
 	case downloader.OutcomeRetrying:
-		_, _ = fmt.Fprintf(os.Stderr, "Retrying: %s (attempt %d of %d failed, next at %s): %v\n",
-			name, r.Attempt, r.MaxAttempts, r.NextAttemptAt.Format(time.TimeOnly), r.Err)
+		_, _ = fmt.Fprintf(os.Stderr, "Retrying: %s (%s, next at %s): %v\n",
+			name, retryNote(r), r.NextAttemptAt.Format(time.TimeOnly), r.Err)
 	case downloader.OutcomeFailed:
 		_, _ = fmt.Fprintf(os.Stderr, "Failed: %s after %s: %v\n", name, plural(r.Attempt, "attempt"), r.Err)
 	case downloader.OutcomeCancelled:
 		_, _ = fmt.Fprintf(os.Stderr, "Cancelled: %s\n", name)
 	}
+}
+
+// retryNote describes a failed attempt that is retried: whether it counts,
+// where its stream was cut and what the next attempt continues from.
+func retryNote(r downloader.AttemptResult) string {
+	note := fmt.Sprintf("attempt %d of %d failed", r.Attempt, r.MaxAttempts)
+	if r.Uncounted {
+		note = "attempt failed, not counted"
+	}
+	if cut := r.Cut; cut != nil {
+		note += fmt.Sprintf(", stream cut after %s at %s", cut.After.Round(time.Second), formatBytes(cut.Bytes))
+	}
+	if r.KeptBytes > 0 {
+		note += fmt.Sprintf(", continuing from %s", formatBytes(r.KeptBytes))
+	}
+	return note
 }
 
 // followServer waits until the server has finished the files, printing the

@@ -20,10 +20,15 @@ const (
 
 // Adapter implements the sources.Adapter interface for EPO BDDS
 type Adapter struct {
-	client          *bdds.Client
-	credentials     map[string]string
-	downloadTimeout int
+	client       *bdds.Client
+	credentials  map[string]string
+	stallTimeout int
+
+	// download replaces the client's DownloadFileResumable in tests.
+	download downloadFunc
 }
+
+type downloadFunc func(ctx context.Context, productID, deliveryID, fileID int, dst io.Writer, opts *bdds.DownloadOptions) (*bdds.DownloadResult, error)
 
 // New creates a new EPO BDDS adapter
 func New() *Adapter {
@@ -64,7 +69,7 @@ func (a *Adapter) CredentialFields() []sources.CredentialField {
 
 // Configure applies runtime configuration from the application
 func (a *Adapter) Configure(cfg sources.AdapterConfig) {
-	a.downloadTimeout = cfg.DownloadTimeoutSeconds
+	a.stallTimeout = cfg.StallTimeoutSeconds
 	a.client = nil
 }
 
@@ -203,30 +208,106 @@ func (a *Adapter) FetchFiles(ctx context.Context, productID, deliveryID string) 
 
 // DownloadFile downloads a file
 func (a *Adapter) DownloadFile(ctx context.Context, file sources.FileInfo, dst io.Writer, progress sources.ProgressFunc) error {
-	client, err := a.getClient()
-	if err != nil {
-		return err
+	_, err := a.DownloadFileFrom(ctx, file, sources.ResumePoint{}, dst, progress, nil)
+	return err
+}
+
+// strongETag reports whether etag can guard a range request (If-Range).
+func strongETag(etag string) bool {
+	return etag != "" && !strings.HasPrefix(etag, "W/")
+}
+
+// DownloadFileFrom downloads a file, or the rest of one whose first
+// from.Offset bytes dst already holds. BDDS resets a download stream after
+// 30 minutes; the client continues a broken stream with a range request
+// within the call, and when it gives up, the returned resume point lets a
+// later call continue.
+//
+// The stored bytes are only continued under the ETag they came with, sent as
+// If-Range: BDDS replaces files without notice, and without the ETag nothing
+// would tell the rest of a new file from the rest of the old one.
+//
+// With checkpoint set, every write is reported as a point the download can
+// be continued from, as long as BDDS sent a strong ETag with the stream.
+func (a *Adapter) DownloadFileFrom(ctx context.Context, file sources.FileInfo, from sources.ResumePoint, dst io.Writer, progress sources.ProgressFunc, checkpoint sources.CheckpointFunc) (sources.ResumeResult, error) {
+	download := a.download
+	if download == nil {
+		client, err := a.getClient()
+		if err != nil {
+			return sources.ResumeResult{Next: from}, err
+		}
+		download = client.DownloadFileResumable
 	}
 
 	// Parse product, delivery, file IDs from download URI
 	var productID, deliveryID, fileID int
-	_, err = fmt.Sscanf(file.DownloadURI, "%d/%d/%d", &productID, &deliveryID, &fileID)
-	if err != nil {
-		return sources.NewAdapterError(sources.ErrCodeInvalidConfig, "Invalid download URI", err)
+	if _, err := fmt.Sscanf(file.DownloadURI, "%d/%d/%d", &productID, &deliveryID, &fileID); err != nil {
+		return sources.ResumeResult{Next: from}, sources.NewAdapterError(sources.ErrCodeInvalidConfig, "Invalid download URI", err)
+	}
+	if from.Offset > 0 && !strongETag(from.Validator) {
+		return sources.ResumeResult{}, fmt.Errorf("%w: no ETag stored for the first %d bytes", sources.ErrResumeRejected, from.Offset)
 	}
 
-	// Download with progress
-	err = client.DownloadFileWithProgress(ctx, productID, deliveryID, fileID, dst, func(bytesWritten, totalBytes int64) {
-		if progress != nil {
-			progress(bytesWritten, totalBytes)
-		}
+	// The client announces every stream before it writes its first byte:
+	// the ETag of the file the stream belongs to, and that another stream
+	// began. Each one after the first follows a cut.
+	streams := 0
+	etag := ""
+	// Without a Restart function the client leaves dst alone when BDDS
+	// sends the whole file instead of the range, and reports the resume as
+	// rejected. So whatever this call writes continues from.Offset.
+	_, err := download(ctx, productID, deliveryID, fileID, dst, &bdds.DownloadOptions{
+		Offset: from.Offset,
+		ETag:   from.Validator,
+		Stream: func(s bdds.DownloadStream) {
+			streams++
+			etag = s.ETag
+		},
+		Progress: func(bytesWritten, totalBytes int64) {
+			if progress != nil {
+				progress(bytesWritten, max(totalBytes, 0))
+			}
+			if checkpoint != nil && etag != "" {
+				checkpoint(sources.ResumePoint{Offset: bytesWritten, Validator: etag})
+			}
+		},
 	})
-
-	if err != nil {
-		return downloadError(err)
+	if err == nil {
+		return sources.ResumeResult{Resumes: max(streams-1, 0)}, nil
 	}
+	res, err := failed(err, from)
+	res.Resumes = max(streams-1, 0)
+	if streams > 0 && res.Next.Validator != etag {
+		// The ETag came only with a later response than the first bytes:
+		// nothing tells that they are of the same file.
+		res.Next = sources.ResumePoint{}
+	}
+	return res, err
+}
 
-	return nil
+// failed maps a failed client call to what dst holds afterwards; from is
+// what it held before the call.
+func failed(err error, from sources.ResumePoint) (sources.ResumeResult, error) {
+	var interrupted *bdds.DownloadInterruptedError
+	var rejected *bdds.ResumeRejectedError
+	var destination *bdds.DestinationError
+	switch {
+	case errors.As(err, &rejected):
+		return sources.ResumeResult{}, fmt.Errorf("%w: %w", sources.ErrResumeRejected, err)
+	case errors.As(err, &destination):
+		// What dst holds now is unknown.
+		return sources.ResumeResult{}, downloadError(err)
+	case errors.As(err, &interrupted):
+		// dst holds a clean prefix; its length and ETag are the error's,
+		// whatever the call was given. Only a strong ETag can guard a
+		// range request: without one the bytes cannot be continued.
+		if !strongETag(interrupted.ETag) {
+			return sources.ResumeResult{}, downloadError(err)
+		}
+		return sources.ResumeResult{Next: sources.ResumePoint{Offset: interrupted.Offset, Validator: interrupted.ETag}}, downloadError(err)
+	}
+	// Any other error: the call did not touch dst.
+	return sources.ResumeResult{Next: from}, downloadError(err)
 }
 
 // getClient returns or creates the BDDS client
@@ -242,9 +323,13 @@ func (a *Adapter) getClient() (*bdds.Client, error) {
 		return nil, sources.NewAdapterError(sources.ErrCodeInvalidConfig, "Missing credentials", nil)
 	}
 
-	timeout := a.downloadTimeout
+	// For a download the client's timeout is how long the server may send
+	// nothing before the stream is taken for dead and continued; the
+	// transfer as a whole is bounded by the downloader. Other requests are
+	// limited by it as a whole.
+	timeout := a.stallTimeout
 	if timeout == 0 {
-		timeout = 3600
+		timeout = 120
 	}
 
 	client, err := bdds.NewClient(&bdds.Config{

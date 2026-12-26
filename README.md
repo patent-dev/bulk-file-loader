@@ -66,9 +66,10 @@ Environment variables:
 | `BULK_LOADER_DATA_DIR` | ./data | Data directory |
 | `BULK_LOADER_DB_DRIVER` | sqlite | Database driver (sqlite, postgres, mysql) |
 | `BULK_LOADER_DB_DSN` | - | Database connection string (required for postgres/mysql), e.g. `postgres://user:pass@host:5432/db` or `user:pass@tcp(host:3306)/db` |
-| `BULK_LOADER_DOWNLOAD_TIMEOUT` | 3600 | Per-file download timeout in seconds |
-| `BULK_LOADER_MAX_CONCURRENT` | 3 | Maximum concurrent downloads, in the server and in CLI commands |
-| `BULK_LOADER_MAX_ATTEMPTS` | 5 | Download attempts per file before it is given up; transient failures are retried after 1, 2, 4 ... minutes (see [docs/download-queue.md](docs/download-queue.md)) |
+| `BULK_LOADER_DOWNLOAD_TIMEOUT` | 3600 | Longest transfer of one download attempt in seconds. An attempt it ends is retried; sources that can continue a download (EPO BDDS) go on from the partial file, so it does not limit the size of a file |
+| `BULK_LOADER_STALL_TIMEOUT` | 120 | Seconds a download may receive nothing before its stream is taken for dead and, for EPO BDDS, continued from the last byte |
+| `BULK_LOADER_MAX_CONCURRENT` | 3 | Maximum concurrent downloads, in the server and in CLI commands. A source that cannot continue downloads and cuts them after a fixed time before files finish gets fewer at a time (see [docs/download-queue.md](docs/download-queue.md#stream-time-limits-of-sources-that-cannot-continue)) |
+| `BULK_LOADER_MAX_ATTEMPTS` | 5 | Download attempts per file before it is given up; transient failures are retried after 1, 2, 4 ... minutes. Attempts that brought a file forward by 5 % or more do not count (see [docs/download-queue.md](docs/download-queue.md)) |
 | `BULK_LOADER_DEV_MODE` | false | Debug logging, verbose SQL, non-secure cookies, Vite proxy (do not use in production) |
 | `BULK_LOADER_TRUSTED_PROXIES` | - | Comma-separated IPs/CIDRs whose `X-Forwarded-Proto` is honored when setting the cookie `Secure` flag |
 | `BULK_LOADER_INSECURE_COOKIE` | false | Drop the `Secure` cookie flag. For HTTP-only LAN use; never on the public internet |
@@ -89,6 +90,8 @@ docker run -p 8080:8080 -v ./data:/app/data patentdev/bulk-file-loader
 ```
 
 `GET /healthz` (also `/api/health`) is public and reports the database, the scheduler and the active downloads; it returns 503 when the database is unreachable. The image's `HEALTHCHECK` uses it, so `docker ps` shows the container as healthy or unhealthy. Change the port with `BULK_LOADER_PORT` rather than `serve --port`, so the health check uses the same port.
+
+Stopping the container (`docker stop`, SIGTERM) or a download command (Ctrl-C) does not lose EPO BDDS downloads in progress: each keeps its partial file (`<file>.tmp`) with a record of how far it got (`<file>.tmp.resume`), and the next start continues from the last byte. After a kill (SIGKILL, power loss) the download continues from the last record, at most 16 MiB behind the file, once the two-minute lease of the dead process has run out. Cancelling a download removes its partial file. Other sources start from zero. Details: [docs/download-queue.md](docs/download-queue.md#stopping-and-killing).
 
 ### Running the tests against PostgreSQL or MySQL
 

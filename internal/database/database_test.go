@@ -301,3 +301,63 @@ func TestStartupCleanupSparesDownloadsOfLiveProcesses(t *testing.T) {
 		}
 	}
 }
+
+// TestMigrationOfQueueBeforeStreamCuts opens a database whose download
+// tables are those of version 0.4.1, with a job and a download entry in
+// them: the columns added since must read as zero, not as NULL.
+func TestMigrationOfQueueBeforeStreamCuts(t *testing.T) {
+	cfg := dbtest.Config(t)
+	db, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"stream_cuts", "cut_bytes", "cut_seconds", "uncounted_attempts"} {
+		if err := db.Migrator().DropColumn(&DownloadJob{}, column); err != nil {
+			t.Fatalf("drop download_jobs.%s: %v", column, err)
+		}
+	}
+	for _, column := range []string{"resumed_from", "stream_resumes"} {
+		if err := db.Migrator().DropColumn(&DownloadEntry{}, column); err != nil {
+			t.Fatalf("drop download_entries.%s: %v", column, err)
+		}
+	}
+	db.Create(&Source{ID: "epo-bdds", Name: "EPO BDDS"})
+	db.Create(&Product{ID: "prod", SourceID: "epo-bdds", Name: "Product"})
+	db.Create(&Delivery{ID: "del", ProductID: "prod", Name: "Delivery"})
+	if err := db.Create(&File{ID: "file-1", DeliveryID: "del", ProductID: "prod", SourceID: "epo-bdds", FileName: "file.zip"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := db.Exec("INSERT INTO download_jobs (file_id, state, attempts, max_attempts, next_attempt_at, requested_by, version, created_at, updated_at) VALUES (?, ?, 3, 5, ?, 'cli', 4, ?, ?)",
+		"file-1", JobRetrying, now, now, now).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO download_entries (file_id, status, progress, created_at) VALUES (?, ?, 1600000000, ?)",
+		"file-1", DownloadStatusFailed, now).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var job DownloadJob
+	if err := db.First(&job, "file_id = ?", "file-1").Error; err != nil {
+		t.Fatalf("read the old job: %v", err)
+	}
+	if job.Attempts != 3 || job.StreamCuts != 0 || job.CutBytes != 0 || job.CutSeconds != 0 || job.UncountedAttempts != 0 {
+		t.Errorf("old job = %+v, want its 3 attempts and zero in the new columns", job)
+	}
+	var zero int64
+	if err := db.Model(&DownloadJob{}).Where("cut_bytes = 0 AND stream_cuts = 0 AND uncounted_attempts = 0").Count(&zero).Error; err != nil || zero != 1 {
+		t.Errorf("jobs with zero in the new columns = %d, %v; want 1 (not NULL)", zero, err)
+	}
+	var entry DownloadEntry
+	if err := db.First(&entry, "file_id = ?", "file-1").Error; err != nil || entry.ResumedFrom != 0 || entry.StreamResumes != 0 {
+		t.Errorf("old entry = %+v, %v; want zero in the new columns", entry, err)
+	}
+}

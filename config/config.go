@@ -18,6 +18,7 @@ type Config struct {
 	MaxConcurrent   int
 	MaxAttempts     int
 	DownloadTimeout int
+	StallTimeout    int
 	DevMode         bool
 	ViteProxy       string
 	TrustedProxies  []*net.IPNet
@@ -39,6 +40,7 @@ func Load() (*Config, error) {
 		MaxConcurrent:   getEnvIntOrDefault("BULK_LOADER_MAX_CONCURRENT", 3),
 		MaxAttempts:     getEnvIntOrDefault("BULK_LOADER_MAX_ATTEMPTS", 5),
 		DownloadTimeout: getEnvIntOrDefault("BULK_LOADER_DOWNLOAD_TIMEOUT", 3600),
+		StallTimeout:    getEnvIntOrDefault("BULK_LOADER_STALL_TIMEOUT", 120),
 		DevMode:         os.Getenv("BULK_LOADER_DEV_MODE") == "true",
 		ViteProxy:       os.Getenv("BULK_LOADER_VITE_PROXY"),
 		TrustedProxies:  trusted,
@@ -50,6 +52,10 @@ func Load() (*Config, error) {
 	}
 	if cfg.MaxAttempts < 1 {
 		return nil, fmt.Errorf("BULK_LOADER_MAX_ATTEMPTS must be at least 1, got %d", cfg.MaxAttempts)
+	}
+
+	if cfg.StallTimeout < 1 {
+		return nil, fmt.Errorf("BULK_LOADER_STALL_TIMEOUT must be at least 1, got %d", cfg.StallTimeout)
 	}
 
 	if err := os.MkdirAll(cfg.DataDir, 0755); err != nil {

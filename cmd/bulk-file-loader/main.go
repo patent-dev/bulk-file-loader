@@ -31,6 +31,7 @@ var (
 	flagDBDriver      string
 	flagDBDSN         string
 	flagTimeout       int
+	flagStallTimeout  int
 	flagMaxConcurrent int
 	flagFormat        string
 	flagQuiet         bool
@@ -42,7 +43,8 @@ func init() {
 	pf.StringVar(&flagDataDir, "data-dir", "", "data directory (env: BULK_LOADER_DATA_DIR, default: ./data)")
 	pf.StringVar(&flagDBDriver, "db-driver", "", "database driver (env: BULK_LOADER_DB_DRIVER, default: sqlite)")
 	pf.StringVar(&flagDBDSN, "db-dsn", "", "database DSN (env: BULK_LOADER_DB_DSN)")
-	pf.IntVar(&flagTimeout, "timeout", 0, "download timeout in seconds (env: BULK_LOADER_DOWNLOAD_TIMEOUT, default: 3600)")
+	pf.IntVar(&flagTimeout, "timeout", 0, "longest transfer of one download attempt in seconds (env: BULK_LOADER_DOWNLOAD_TIMEOUT, default: 3600)")
+	pf.IntVar(&flagStallTimeout, "stall-timeout", 0, "seconds a download may receive nothing before its stream is taken for dead (env: BULK_LOADER_STALL_TIMEOUT, default: 120)")
 	pf.IntVar(&flagMaxConcurrent, "max-concurrent", 0, "max concurrent downloads (env: BULK_LOADER_MAX_CONCURRENT, default: 3)")
 	pf.StringVar(&flagFormat, "format", "table", "output format: table, json, csv")
 	pf.BoolVarP(&flagQuiet, "quiet", "q", false, "suppress non-essential output")
@@ -55,6 +57,9 @@ func ApplyFlagsToEnv() {
 	setEnvIfFlag("BULK_LOADER_DB_DSN", flagDBDSN)
 	if flagTimeout > 0 {
 		setEnvIfFlag("BULK_LOADER_DOWNLOAD_TIMEOUT", strconv.Itoa(flagTimeout))
+	}
+	if flagStallTimeout > 0 {
+		setEnvIfFlag("BULK_LOADER_STALL_TIMEOUT", strconv.Itoa(flagStallTimeout))
 	}
 	if flagMaxConcurrent > 0 {
 		setEnvIfFlag("BULK_LOADER_MAX_CONCURRENT", strconv.Itoa(flagMaxConcurrent))

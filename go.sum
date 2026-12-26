@@ -49,8 +49,8 @@ github.com/oapi-codegen/runtime v1.9.1 h1:77xKS3fIvTBRSCivMyY79002dqH1SMCunGjm/v
 github.com/oapi-codegen/runtime v1.9.1/go.mod h1:jDd+iW9sT//NMDhIne8laRtI2Zq+z1QmUNidsql+M64=
 github.com/patent-dev/dpma-connect-plus v0.5.0 h1:Iw0c0hSq7DZYirbQ8bVoxiXBCwlmMIwk1DCZ6jdech0=
 github.com/patent-dev/dpma-connect-plus v0.5.0/go.mod h1:VU7FZL+7SJUoTfK7RDDkMAop/1W7xDSpgLiIjZ5yckY=
-github.com/patent-dev/epo-bdds v0.2.5 h1:e3J/Aq3dTU6qG8a6ja8PaQ008i9DuZK3Slvj3Qw10IY=
-github.com/patent-dev/epo-bdds v0.2.5/go.mod h1:QO91IagmJ/DmegbdKfSi+2NCqbIAUlV2kXJmXtUkXsk=
+github.com/patent-dev/epo-bdds v0.2.7 h1:99deikHV3PeNxve45ouh2iliI/uAhs3MhCvXXSGtSek=
+github.com/patent-dev/epo-bdds v0.2.7/go.mod h1:QO91IagmJ/DmegbdKfSi+2NCqbIAUlV2kXJmXtUkXsk=
 github.com/patent-dev/uspto-odp v1.8.1 h1:eY5RuPlW69iv87+8Byp3pbHBL6Sq0dpSEK2q5D5aGuo=
 github.com/patent-dev/uspto-odp v1.8.1/go.mod h1:4Z5jUXK077yyGk2B7qCafAuz/T/Yg5cqbanNa8Sr0b8=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=

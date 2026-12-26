@@ -57,9 +57,13 @@ var statusCmd = &cobra.Command{
 			{"Total Files", fmt.Sprintf("%d", deref(stats.TotalFiles, 0))},
 			{"Downloaded Files", fmt.Sprintf("%d", deref(stats.DownloadedFiles, 0))},
 			{"Pending Files", fmt.Sprintf("%d", deref(stats.PendingFiles, 0))},
-			{"Queue", fmt.Sprintf("%d queued, %d running, %d retrying, %d failed", queue.Queued, queue.Running, queue.Retrying, queue.Failed)},
-			{"Transfers", fmt.Sprintf("%d", len(transfers))},
+			{"Queue", queueSummary(queue)},
 		}
+		for _, l := range deref(stats.SourceLimits, nil) {
+			rows = append(rows, []string{"Stream Limit", fmt.Sprintf("%s cuts downloads after about %s; downloading %d at a time",
+				l.SourceId, time.Duration(l.StreamLimitSeconds)*time.Second, l.MaxConcurrent)})
+		}
+		rows = append(rows, []string{"Transfers", fmt.Sprintf("%d", len(transfers))})
 		for _, t := range transfers {
 			progress := formatBytes(t.Bytes)
 			if t.TotalBytes > 0 {
@@ -77,4 +81,14 @@ var statusCmd = &cobra.Command{
 
 		return formatOutput(headers, rows, jsonData)
 	},
+}
+
+// queueSummary describes the queue; retrying files whose last attempt lost
+// its stream midway are told apart from other retries.
+func queueSummary(q generated.QueueCounts) string {
+	retrying := fmt.Sprintf("%d retrying", q.Retrying)
+	if cut := deref(q.RetryingAfterCut, 0); cut > 0 {
+		retrying += fmt.Sprintf(" (%d after a stream cut)", cut)
+	}
+	return fmt.Sprintf("%d queued, %d running, %s, %d failed", q.Queued, q.Running, retrying, q.Failed)
 }

@@ -47,8 +47,57 @@ func TestFileStatusFollowsDownloadJob(t *testing.T) {
 	if deref(retrying.Attempts) != 2 || retrying.NextAttemptAt == nil || deref(retrying.ErrorMessage) != "connection reset" {
 		t.Errorf("retrying file = attempts %v next %v error %v", retrying.Attempts, retrying.NextAttemptAt, retrying.ErrorMessage)
 	}
+	if retrying.StreamCuts != nil || retrying.CutAfterBytes != nil {
+		t.Errorf("retrying file = cuts %v at %v, want none after an ordinary failure", retrying.StreamCuts, retrying.CutAfterBytes)
+	}
 	if res, err := svc.ListFilesFiltered(FileFilter{Status: "queued"}, 0, 0); err != nil || res.Total != 1 {
 		t.Errorf("queued filter = %d, %v; want 1", res.Total, err)
+	}
+}
+
+// TestStreamCutsAreReported uses the state of a full EPO BDDS download
+// measured on 2026-12-26: files reset after 30 minutes at about 1.6 GB, on
+// their third attempt of five.
+func TestStreamCutsAreReported(t *testing.T) {
+	svc, _, ids := syncedCPC(t)
+	now := time.Now()
+	for _, j := range []database.DownloadJob{
+		{FileID: ids[0], State: database.JobRetrying, Attempts: 3, MaxAttempts: 5, NextAttemptAt: now.Add(4 * time.Minute),
+			LastError:  "Download failed: stream error: stream ID 5; INTERNAL_ERROR; received from peer",
+			StreamCuts: 3, CutBytes: 1_600_000_000, CutSeconds: 1800},
+		{FileID: ids[1], State: database.JobRetrying, Attempts: 1, MaxAttempts: 5, NextAttemptAt: now.Add(time.Minute), LastError: "connection reset"},
+	} {
+		if err := svc.DB.Create(&j).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cut, err := svc.GetFile(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cut.Status != "retrying" || deref(cut.StreamCuts) != 3 || deref(cut.CutAfterBytes) != 1_600_000_000 || deref(cut.CutAfterSeconds) != 1800 {
+		t.Errorf("file = %s, cuts %v, cut after %v bytes and %v s; want retrying after 3 cuts at 1.6 GB and 1800 s",
+			cut.Status, cut.StreamCuts, cut.CutAfterBytes, cut.CutAfterSeconds)
+	}
+	queue := svc.HealthCheck(context.Background()).Queue
+	if queue == nil || queue.Retrying != 2 || deref(queue.RetryingAfterCut) != 1 {
+		t.Errorf("queue = %+v, want 2 retrying of which 1 after a stream cut", queue)
+	}
+
+	// Once the next attempt runs, the last cut is no longer what the file
+	// is waiting on: only the count stays.
+	lease := now.Add(time.Minute)
+	svc.DB.Model(&database.DownloadJob{}).Where("file_id = ?", ids[0]).
+		Updates(map[string]any{"state": database.JobRunning, "lease_until": lease, "uncounted_attempts": 2})
+	running, err := svc.GetFile(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if running.Status != "downloading" || running.CutAfterBytes != nil || running.CutAfterSeconds != nil ||
+		deref(running.StreamCuts) != 3 || deref(running.UncountedAttempts) != 2 {
+		t.Errorf("running file = %s, cut after %v bytes, %v cuts, %v uncounted; want downloading without a last cut, 3 cuts, 2 uncounted",
+			running.Status, running.CutAfterBytes, running.StreamCuts, running.UncountedAttempts)
 	}
 }
 

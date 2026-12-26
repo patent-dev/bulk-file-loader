@@ -22,6 +22,10 @@ type DownloadProgress struct {
 	TotalBytes   int64     `json:"totalBytes"`
 	StartedAt    time.Time `json:"startedAt"`
 	Speed        float64   `json:"speed"` // bytes per second
+
+	// resumedFrom is the size of the partial file this download continues;
+	// those bytes were not transferred since StartedAt.
+	resumedFrom int64
 }
 
 // NewProgressTracker creates a new progress tracker
@@ -61,7 +65,16 @@ func (pt *ProgressTracker) Update(fileID string, bytesWritten, totalBytes int64)
 	// Calculate speed
 	elapsed := time.Since(p.StartedAt).Seconds()
 	if elapsed > 0 {
-		p.Speed = float64(bytesWritten) / elapsed
+		p.Speed = float64(bytesWritten-p.resumedFrom) / elapsed
+	}
+}
+
+// Resume tells that a download continues a partial file of the given size.
+func (pt *ProgressTracker) Resume(fileID string, from int64) {
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	if p, ok := pt.downloads[fileID]; ok {
+		p.resumedFrom, p.BytesWritten = from, from
 	}
 }
 

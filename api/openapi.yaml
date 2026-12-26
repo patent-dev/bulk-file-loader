@@ -992,6 +992,20 @@ components:
           type: string
           format: date-time
           description: When a retrying download is attempted next.
+        streamCuts:
+          type: integer
+          description: Attempts of the current request that received data and then lost the stream, other than by the loader's own download timeout. Streams that a source cut and the loader continued within one attempt are not among them; see streamResumes of the download history.
+        uncountedAttempts:
+          type: integer
+          description: Failed attempts of the current request that are not included in attempts, because they left the partial file a good deal larger or because the next attempt runs with fewer parallel downloads of the source. At most 20 per request.
+        cutAfterBytes:
+          type: integer
+          format: int64
+          description: Set while the file is retrying or failed and its last attempt ended in a stream cut. How much of the file was stored when the stream broke.
+        cutAfterSeconds:
+          type: integer
+          format: int64
+          description: Set while the file is retrying or failed and its last attempt ended in a stream cut. How long the stream ran.
 
     FileWithHistory:
       allOf:
@@ -1044,6 +1058,13 @@ components:
           type: string
         errorMessage:
           type: string
+        resumedFromBytes:
+          type: integer
+          format: int64
+          description: Size of the partial file of earlier attempts that this attempt continued. Absent when it started from zero.
+        streamResumes:
+          type: integer
+          description: How often the stream of this attempt broke and was continued from the last byte within the attempt (EPO BDDS resets a stream after 30 minutes). Known for completed attempts; absent when zero.
         startedAt:
           type: string
           format: date-time
@@ -1216,6 +1237,23 @@ components:
           type: integer
         failed:
           type: integer
+        retryingAfterCut:
+          type: integer
+          description: The part of retrying whose last attempt received data and then lost the stream.
+
+    SourceLimit:
+      type: object
+      description: A source that cannot continue an interrupted download and whose download streams are cut after a fixed time, as found by the process that runs the downloads from repeated cuts after the same duration. The loader's own download timeout is never reported here.
+      required: [sourceId, streamLimitSeconds, maxConcurrent]
+      properties:
+        sourceId:
+          type: string
+        streamLimitSeconds:
+          type: integer
+          description: Time after which a download stream of the source is cut.
+        maxConcurrent:
+          type: integer
+          description: Downloads of the source that run at a time now; at most BULK_LOADER_MAX_CONCURRENT, lowered while files cannot finish within the limit and raised again after a time without cuts.
 
     StatsResponse:
       type: object
@@ -1236,3 +1274,8 @@ components:
           type: integer
         enabledSources:
           type: integer
+        sourceLimits:
+          type: array
+          description: Sources whose download streams are cut after a fixed time. Reported by the process that runs the downloads, so a CLI command reports the running server's.
+          items:
+            $ref: '#/components/schemas/SourceLimit'
